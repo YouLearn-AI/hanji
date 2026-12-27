@@ -146,6 +146,11 @@ document first, then filled the same grounded way (returned as
   handwriting-heavy pages get a second, independent Textract read fused into
   the extraction context.
 
+## Lessons from training the model
+
+[What we'd do differently after 130 experiments](docs/fine-tuning-lessons.md),
+plus the same lessons as a skill for coding agents: `npx skills add YouLearn-AI/hanji`.
+
 ## Configuration
 
 Everything is env-driven; see [.env.example](.env.example) for the variables
