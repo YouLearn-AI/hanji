@@ -14,7 +14,7 @@ Pass prompt_in_loss=True only if you train on the prompt on purpose.
 patch and merge are in the image processor's config (Qwen3-VL: 16 and 2; Qwen2.5-VL: 14 and 2). Text needs neither.
 Pass the numbers that you mean, not the ones in the config: a check against a wrong default passes.
 Raises AssertionError when the batch is not what you asked for. Print a few batches, not one.
-A good batch ends with "realized ..." lines (medians). launch_gate.py compares them with [intent] in the run card.
+A good batch ends with "realized ..." lines (medians). Compare them with the values that you meant, not with the config.
 """
 from statistics import median
 

@@ -149,7 +149,7 @@ document first, then filled the same grounded way (returned as
 ## Lessons from training the model
 
 [What we'd do differently after 130 experiments](docs/fine-tuning-lessons.md),
-plus the same lessons as a skill for coding agents: `npx skills add YouLearn-AI/hanji`.
+plus the [check scripts](tools/fine-tuning-checks/README.md) that came out of it.
 
 ## Configuration
 

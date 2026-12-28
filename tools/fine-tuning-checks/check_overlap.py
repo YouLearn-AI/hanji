@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Look for test items inside the training data by content, not only by id.
 
-Both files have one JSON object per line. Every field is optional except "id":
+Both files have one JSON object per line. Every field is optional:
     {"id": "page-1", "document": "source file or document name", "text": "answer text", "image": "path.png"}
 
-    python check_overlap.py --train train.jsonl --eval eval.jsonl
+    python check_overlap.py --train train.jsonl [more.jsonl ...] --eval eval.jsonl [--text-field user_query]
+
+Without "text", the script picks the input field that both files share, such as "prompt" or "user_query", and names it.
 
 Before it reports, the script hides one copied test item in the training rows and proves that each method
 finds it. It also lists test items that no content method could check.
@@ -34,9 +36,12 @@ def load(path):
             for number, line in enumerate(handle, 1):
                 if line.strip():
                     row = json.loads(line)
-                    if not isinstance(row, dict) or row.get("id") in (None, ""):
-                        print(f"CANNOT CHECK: {path}, line {number} is not an object with an id")
+                    if not isinstance(row, dict):
+                        print(f"CANNOT CHECK: {path}, line {number} is not an object")
                         sys.exit(2)
+                    if row.get("id") in (None, ""):  # accept clip_id and the like, or name the line
+                        other = next((k for k in row if k.lower().endswith("_id") and row[k] not in (None, "")), None)
+                        row["id"] = row[other] if other else f"{pathlib.Path(path).name} line {number}"
                     rows.append({**row, "_folder": pathlib.Path(path).parent})
     except (OSError, ValueError) as error:
         print(f"CANNOT CHECK: {path}, after {len(rows)} rows: {error}")
@@ -45,6 +50,39 @@ def load(path):
         print(f"CANNOT CHECK: {path} is empty")
         sys.exit(2)
     return rows
+
+
+INPUT_NAMES = ("text", "input", "prompt", "question", "query", "message", "instruction", "source", "transcript", "content")
+
+
+def as_text(value):
+    """A string as it is. For a chat, the user turns."""
+    if isinstance(value, list) and value and all(isinstance(turn, dict) for turn in value):
+        return " ".join(str(turn.get("content", "")) for turn in value if turn.get("role") == "user")
+    return value if isinstance(value, str) else ""
+
+
+def choose_text(train, test, wanted):
+    """Fill row["text"] from the field that holds the model's input. Return its name, or None."""
+    def share(rows, name):
+        return sum(bool(as_text(row.get(name)).strip()) for row in rows) / len(rows)
+    skip = {"id", "document", "image", "_folder"}
+    shared = [n for n in test[0] if n not in skip and share(test, n) > 0.5 and share(train, n) > 0.5]
+    if wanted:
+        if not (share(test, wanted) and share(train, wanted)):
+            print(f"CANNOT CHECK: no readable field {wanted!r} in both files. Shared text fields: {shared}")
+            sys.exit(2)
+        name = wanted
+    elif any(row.get("text") for row in train + test):
+        return "text"
+    else:
+        named = [n for key in INPUT_NAMES for n in shared if key in n.lower()]
+        name = named[0] if named else None
+        if name is None:
+            return None
+    for row in train + test:
+        row["text"] = as_text(row.get(name))
+    return name
 
 
 def plain(value):
@@ -87,6 +125,11 @@ class Overlap:
         words = words_in(row.get("text") or "")  # a whole short text counts too: support questions, labels, commands
         return hashlib.sha256(" ".join(words).encode()).hexdigest() if len(words) >= min(4, self.min_words) else None
 
+    def without_numbers(self, row):
+        """The same sentence with another date, amount or ticket number."""
+        words = [word for word in words_in(row.get("text") or "") if not re.search(r"\d", word)]
+        return " ".join(words) if len(words) >= min(4, self.min_words) else None
+
     def image(self, row):
         path = row.get("image")
         if not path:
@@ -109,8 +152,8 @@ class Overlap:
     def find(self, train, test):
         """Return {method: ({eval index: train id}, number of eval rows this method could check)}."""
         result = {}
-        for name in ("id", "document", "text", "image"):
-            key = getattr(self, name)
+        for name in ("id", "document", "text", "text, other numbers", "image"):
+            key = self.without_numbers if name == "text, other numbers" else getattr(self, name)
             index = {}
             for row in train:
                 if key(row):
@@ -142,19 +185,22 @@ class Overlap:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--train", required=True)
+    parser.add_argument("--train", required=True, nargs="+")
     parser.add_argument("--eval", required=True)
+    parser.add_argument("--text-field", help="the field with the model's input, if it isn't called text")
     parser.add_argument("--near", type=float, default=0.6, help="share of a test item's 5-word phrases that count as a copy")
     parser.add_argument("--min-words", type=int, default=20, help="ignore shorter texts, which match by chance")
     parser.add_argument("--show", type=int, default=5)
     args = parser.parse_args()
-    train, test = load(args.train), load(args.eval)
+    train, test = [row for path in args.train for row in load(path)], load(args.eval)
+    field = choose_text(train, test, args.text_field)
+    print(f"text field: {field or 'none found. Name it with --text-field'}")
     finder = Overlap(args.near, args.min_words)
 
     # Prove that each method can find a known copy.
     problems = []
-    for name in ("id", "document", "text", "image", "similar text"):
-        field = {"similar text": finder.shingles}.get(name) or getattr(finder, name)
+    for name in ("id", "document", "text", "text, other numbers", "image", "similar text"):
+        field = {"similar text": finder.shingles, "text, other numbers": finder.without_numbers}.get(name) or getattr(finder, name)
         planted = next((row for row in test if field(row)), None)
         if planted is None:
             continue
@@ -166,12 +212,14 @@ def main():
             problems.append(f"the {name} method missed a planted copy")
 
     result = finder.find(train, test)
-    bad = set()
+    bad = {i for name, (hits, _) in result.items() if name != "text, other numbers" for i in hits}
     for name, (hits, checked) in result.items():
-        bad |= set(hits)
-        print(f"{name:<13} {len(hits):>6} of {len(test)} test items found in training   ({checked} could be checked)")
+        print(f"{name:<19} {len(hits):>6} of {len(test)} test items found in training   ({checked} could be checked)")
         for i in list(hits)[: args.show]:
             print(f"               {test[i]['id']}  <-  {hits[i]}")
+        if name == "text, other numbers" and set(hits) - bad:
+            problems.append(f"{len(set(hits) - bad)} test items equal a training item except for numbers. If the number is only a "
+                            "ticket or a tag, this is a copy. If the model must read the numbers, it may be fine. Look at them")
     content = [name for name in ("document", "text", "image", "similar text")]
     has_index = {name: result[name][1] > 0 for name in content}
     fields = {"document": finder.document, "text": finder.text, "image": finder.image, "similar text": finder.shingles}

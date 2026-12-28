@@ -334,6 +334,32 @@ class CheckOverlap(Case):
         train = [{"id": f"t{i}", "text": f"please reset my {i} password"} for i in range(5)]
         self.check(train, [{"id": "e", "text": "Please reset my 3 password"}], 1)
 
+    def test_other_field_names_and_several_files(self):
+        train = [{"id": f"t{i}", "user_query": f"please reset the {w} password today", "answer": "ok"} for i, w in enumerate("abc")]
+        for test, code in (("Please reset the b password today", 1), ("who is on call for billing tonight", 0)):
+            out = self.check(train, [{"id": "e", "user_query": test, "answer": "ok"}], code)
+            self.assertIn("text field: user_query", out)
+        chat = lambda name, text: {"id": name, "messages": [{"role": "system", "content": "be kind"}, {"role": "user", "content": text}]}
+        self.check([chat("t", "where is my parcel now")], [chat("e", "Where is my parcel now?")], 1)
+        first, second = self.file("a1.jsonl", train[:1]), self.file("a2.jsonl", train[1:])
+        rows = self.file("e.jsonl", [{"id": "e", "user_query": "please reset the c password today"}])
+        self.run_script("check_overlap.py", "--train", first, second, "--eval", rows, code=1)
+        self.assertIn("Shared text fields", self.run_script(
+            "check_overlap.py", "--train", first, "--eval", rows, "--text-field", "body", code=2))
+
+    def test_unknown_field_is_not_a_pass(self):
+        self.assertIn("none found", self.check([{"id": "t", "blob": "one two three four"}], [{"id": "e", "blob": "one two three four"}], 2))
+
+    def test_copy_with_another_number(self):
+        out = self.check([{"id": "t", "text": "Hot deal on watches click now [ref 12]"}],
+                         [{"id": "e", "text": "Hot deal on watches click now [ref 6028]"}], 2)
+        self.assertIn("except for numbers", out)
+        self.assertNotIn("PASS", out)
+
+    def test_rows_without_an_id(self):
+        self.check([{"clip_id": "a", "text": "please reset my password"}], [{"text": "Please reset my password"}], 1)
+        self.check([{"clip_id": "a", "text": "please reset my password"}], [{"clip_id": "b", "text": "where is my parcel now"}], 0)
+
     def test_text_without_spaces(self):
         text = "\u6587\u66f8\u3092\u8aad\u307f\u53d6\u308b\u5c0f\u3055\u306a\u6a21\u578b" * 4
         self.check([{"id": "t", "text": text}], [{"id": "e", "text": "\u65b0" + text}], 1)
@@ -456,182 +482,6 @@ class CheckBatch(unittest.TestCase):
     def test_as_a_command_it_checks_nothing(self):
         done = subprocess.run([sys.executable, str(HERE / "check_batch.py"), "x"], capture_output=True, text=True)
         self.assertEqual(done.returncode, 2)
-
-
-class LaunchGate(Case):
-    def setUp(self):
-        super().setUp()
-        self.config = {"optim": {"lr": 2e-4}, "seed": 1, "run_name": "b"}
-        self.write("a.json", {"optim": {"lr": 2e-5}, "seed": 1, "run_name": "a"})
-        self.write("b.json", self.config)
-        for name in ("cheaper.txt", "ruler.txt", "shared.txt", "scores.txt"):
-            (self.dir / name).write_text("result")
-        self.sign()
-
-    def write(self, name, data):
-        (self.dir / name).write_text(json.dumps(data))
-
-    def sign(self):
-        line = self.gate("--fingerprint", code=0)
-        for name in ("batch.txt", "rehearsal.txt"):
-            (self.dir / name).write_text("log\nrealized image_tokens 1944\nrealized stop_token present\n" + line)
-
-    def gate(self, *args, code, run="r1", drop=None, extra="", **swap):
-        lines = {"id": run, "failure": "cells", "question": "Does 10x help?", "config": "b.json",
-                 "parent_config": "a.json", "changed": ["optim.lr"], "ignore": ["run_name"],
-                 "decide.win": "0.6: ship", "decide.lose": "below 0.5: stop", "decide.tie": "second seed",
-                 "limit.usd": 5, "limit.hours": 2, "limit.enforced_by": "provider timeout",
-                 "proof.cheaper": "cheaper.txt", "proof.ruler": "ruler.txt", "proof.batch": "batch.txt",
-                 "proof.rehearsal": "rehearsal.txt", "intent.image_tokens": 1950, **{k.replace("__", "."): v for k, v in swap.items()}}
-        card = self.dir / "card.toml"
-        card.write_text("".join(f"{k} = {json.dumps(v)}\n" for k, v in lines.items() if k != drop) + extra)
-        return self.run_script("launch_gate.py", card, *args, code=code)
-
-    def launch(self, run, code=0, **more):
-        return self.gate("--", sys.executable, "-c", "print('ran')", f"--config={self.dir / 'b.json'}",
-                         run=run, code=code, **more)
-
-    def test_good_card(self):
-        self.assertIn("PASSED", self.gate(code=0))
-
-    def test_empty_template_is_blocked(self):
-        template = HERE.parent / "assets" / "run-card.toml"
-        self.run_script("launch_gate.py", template, code=2)
-        (self.dir / "c.toml").write_text(template.read_text().replace('config = "" ', 'config = "b.json"', 1))
-        out = self.run_script("launch_gate.py", self.dir / "c.toml", code=1)
-        self.assertGreaterEqual(out.count("BLOCKED"), 12)
-
-    def test_each_field_is_needed(self):
-        for name in ("id", "failure", "question", "parent_config", "changed", "decide.win", "decide.lose", "decide.tie",
-                     "limit.usd", "limit.hours", "limit.enforced_by", "proof.cheaper", "proof.ruler", "proof.batch",
-                     "proof.rehearsal"):
-            with self.subTest(name):
-                self.assertIn(name, self.gate(code=1, drop=name))
-
-    def test_undeclared_change(self):
-        self.write("b.json", {**self.config, "max_pixels": 262144})
-        self.sign()
-        self.assertIn("max_pixels", self.gate(code=1))
-        self.assertIn("bundle_reason", self.gate(code=1, changed=["optim.lr", "max_pixels"]))
-        self.gate(code=0, changed=["optim.lr", "max_pixels"], bundle_reason="they only work together")
-
-    def test_proof_of_another_config(self):
-        self.write("b.json", {"optim": {"lr": 1e-3}, "seed": 1, "run_name": "b"})
-        self.assertEqual(self.gate(code=1).count("belongs to another config"), 2)
-
-    def test_batch_is_compared_with_the_intent(self):
-        self.assertIn("you meant 1950, but the batch had 336", self.shrunk(336))
-        self.assertIn("intent is missing", self.gate(code=1, drop="intent.image_tokens"))
-        self.assertIn("no line", self.gate(code=1, intent__prompt_tokens=900))
-        self.gate(code=0, intent__stop_token="present")
-        self.assertIn("you meant absent", self.gate(code=1, intent__stop_token="absent"))
-
-    def shrunk(self, tokens):
-        path = self.dir / "batch.txt"
-        good = path.read_text()
-        path.write_text(good.replace("1944", str(tokens)))
-        out = self.gate(code=1)
-        path.write_text(good)
-        return out
-
-    def test_batches_vary(self):
-        path = self.dir / "batch.txt"
-        path.write_text(path.read_text() + "\nrealized row_tokens 900\nrealized row_tokens 1050\nrealized row_tokens 1200\n")
-        self.gate(code=0, intent__row_tokens=1000)
-        self.gate(code=0, intent__row_tokens=[500, 1500])
-        self.assertIn("1200", self.gate(code=1, intent__row_tokens=[500, 1100]))
-
-    def test_same_plan_for_every_outcome(self):
-        self.assertIn("decides nothing", self.gate(code=1, decide__win="go on 1", decide__lose="Go on 1.", decide__tie="go on 1!"))
-        self.assertIn("needs a number", self.gate(code=1, decide__win="better: ship"))
-
-    def test_options_cannot_override_the_config(self):
-        run = [sys.executable, "-c", "print('ran')", f"--config={self.dir / 'b.json'}"]
-        for more in (["--lr", "0.99"], ["optim.lr=0.99"], [f"--real={self.dir / 'a.json'}"]):
-            with self.subTest(more):
-                self.assertIn("launch command", self.gate("--", *run, *more, code=1))
-        self.gate("--", *run, "--gpus=8", code=0, args=["--gpus=8"])
-
-    def test_other_launchers(self):
-        config, script = self.dir / "b.json", self.dir / "job.sh"
-        self.gate("--", "bash", "-c", f"cat {config}", code=0)
-        self.gate("--", "echo", "--config-dir", self.dir, "--config-name", "b", code=0, run="r2", args=["--config-dir"])
-        script.write_text("cat b.json")
-        self.gate("--", "true", script, code=0, run="r3", launcher="job.sh")
-        script.write_text("cat other.json")
-        self.gate("--", "true", script, code=1, run="r4", launcher="job.sh")
-
-    def test_ignore_is_for_names_only(self):
-        self.assertIn("can change the result", self.gate(code=1, changed=[], ignore=["optim.lr", "run_name"], repeat_reason="x"))
-
-    def test_first_run_and_own_hardware(self):
-        self.gate("--", "cat", self.dir / "b.json", code=0, parent_config="first", changed=[], limit__usd=0)
-        self.assertIn("already has runs", self.gate(code=1, run="r2", parent_config="first", changed=[]))
-
-    def test_changed_data_file_voids_the_proof(self):
-        (self.dir / "train.jsonl").write_text("one")
-        self.write("b.json", {**self.config, "data": [{"path": "train.jsonl"}]})
-        self.sign()
-        self.gate(code=0, changed=["optim.lr", "data"], bundle_reason="new file")
-        (self.dir / "train.jsonl").write_text("two")
-        self.assertIn("another config", self.gate(code=1, changed=["optim.lr", "data"], bundle_reason="new file"))
-
-    def test_folders_share_one_record(self):
-        (self.dir / ".git").mkdir()
-        self.launch("r1")
-        self.assertTrue((self.dir / "runs.jsonl").exists())
-        for name in ("one", "two"):
-            folder = self.dir / name
-            folder.mkdir()
-            for file in self.dir.iterdir():
-                if file.is_file() and file.name != "runs.jsonl":
-                    (folder / file.name).write_bytes(file.read_bytes())
-        out = self.run_script("launch_gate.py", self.dir / "two" / "card.toml", code=1)
-        self.assertIn("launched before", out)
-
-    def test_a_sweep_counts_as_one_arm(self):
-        for run in ("r1", "r2", "r3", "r4", "r5"):
-            self.launch(run, sweep="lr")
-        for run in ("r1", "r2", "r3", "r4", "r5"):
-            self.gate("--close", "tie", "--evidence", self.dir / "scores.txt", run=run, code=0)
-        for run in ("r6", "r7"):
-            self.launch(run)
-        for run in ("r6", "r7"):
-            self.gate("--close", "lose", "--evidence", self.dir / "scores.txt", run=run, code=0)
-        self.assertIn("shared.causes", self.launch("r8", code=1))
-
-    def test_command_must_use_the_config(self):
-        self.assertIn("doesn't name", self.gate("--", "true", code=1))
-        self.assertIn("PASSED", self.launch("r1"))
-        self.assertIn("launched before", self.launch("r1", code=1))
-
-    def test_fourth_arm_needs_a_test_of_the_shared_cause(self):
-        for run in ("r1", "r2", "r3"):
-            self.launch(run)
-        self.assertIn("no result for", self.launch("r4", code=1))
-        for run in ("r1", "r2", "r3"):
-            self.gate("--close", "lose", "--evidence", self.dir / "scores.txt", run=run, code=0)
-        self.assertIn("shared.causes", self.launch("r4", code=1))
-        self.launch("r4", code=1, shared__causes=["image size", "Image size"], shared__test="shared.txt")
-        self.launch("r4", code=1, shared__causes=["image size", "labels"], shared__test="missing.txt")
-        self.launch("r4", shared__causes=["image size", "labels"], shared__test="shared.txt")
-        self.gate("--close", "lose", "--evidence", self.dir / "scores.txt", run="r4", code=0)
-        again = self.launch("r5", code=1, shared__causes=["image size", "labels"], shared__test="shared.txt")
-        self.assertIn("already justified", again)
-
-    def test_win_and_void_reset_the_count(self):
-        for run, outcome in (("r1", "lose"), ("r2", "lose"), ("r3", "win"), ("r4", "void"), ("r5", "tie"), ("r6", "lose")):
-            self.launch(run)
-            self.gate("--close", outcome, "--evidence", self.dir / "scores.txt", run=run, code=0)
-        self.launch("r7")
-
-    def test_close_needs_evidence_and_a_launch(self):
-        self.gate("--close", "win", "--evidence", self.dir / "scores.txt", code=2)
-        self.launch("r1")
-        self.gate("--close", "win", code=1)
-
-    def test_failed_command_passes_its_code_on(self):
-        self.gate("--", sys.executable, "-c", "import sys; sys.exit(7)", self.dir / "b.json", code=7)
 
 
 if __name__ == "__main__":

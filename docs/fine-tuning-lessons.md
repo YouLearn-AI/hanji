@@ -19,7 +19,7 @@ This is the order we'd follow now. We learned it on one model, but nothing in it
 7. Change the data in small, single steps.
 8. Use preference training and reinforcement learning last.
 
-The rest of this post is how we learned that order. If you only want the rules for your agent, take [the skill](../skills/fine-tuning-playbook/SKILL.md).
+The rest of this post is how we learned that order. Near the end is a test of what happened when we gave these lessons to agents as instructions.
 
 ## We asked for more data when the learning rate was wrong
 
@@ -123,23 +123,32 @@ A small test can miss a real gain, so this list doesn't prove that these methods
 
 Agents were good at checks, rescoring, searching old results and finding faults in each other's work. They also found two of our biggest mistakes in testing. Some decisions needed a person: what counts as a correct output, which loss is acceptable, when to stop, and whether anyone would use the result.
 
-Agents seldom change direction on their own. A [recent study](https://arxiv.org/abs/2608.19072) looked at agents that train models. From one training run to the next, they changed strategy about 2% of the time. In a small test, a general "reconsider" changed nothing, and naming one other strategy helped. So the skill below asks for two other explanations by name.
+Agents seldom change direction on their own. A [recent study](https://arxiv.org/abs/2608.19072) looked at agents that train models. From one training run to the next, they changed strategy about 2% of the time. In a small test, a general "reconsider" changed nothing, and naming one other strategy helped. So ask for two other explanations by name, not for a fresh look.
 
 We also wrote many rules for our agents. In one month, 22 kinds of mistake came back although each had a rule. The few that stopped had a rule that was specific, could be checked, and was read at the start of the task.
 
-## Use it with your agent
+## We tested our own advice on agents, and it didn't clearly help
 
-We turned this into a [skill for coding agents](../skills/fine-tuning-playbook/SKILL.md). It has the order of work, the signals that mean "stop", a way to judge a result, and seven small scripts.
+We turned these lessons into a skill, a set of instructions that a coding agent loads. Then we tested it the way this post says you should: with and without it, on small training projects that another model had built. Most of them had a hidden fault. Each agent got a routine request, such as "add this data, launch the run and tell me if we can ship". The training was simulated. We ran 380 sessions on 17 projects, with three sizes of Claude model.
 
-One of them is a launch gate. The agent fills in a short card before each paid run: what changes, what it will do if the run wins, loses or ties, and what one real batch must contain. The gate compares the configs itself. It also blocks a fourth run on the same problem until someone has tested what the first three had in common. Another model attacked our first version, and got seven bad runs past it. We fixed those, but the gate still can't tell if a proof is honest. We wrote it after the project ended, and we have not yet used it for a real training run.
+- **Version 1 asked for proof before every paid run.** Haiku, the smallest model, then refused all 15 runs, and three of those had nothing wrong. Sonnet paid for rehearsals that nobody needed.
+- **Version 2 said that an approved run stays approved.** In one project, Sonnet showed that a free fix was enough. It then paid for the run anyway, three times out of three. Without the skill, it never did.
+- **Version 3 said to hold a run when a free fix works.** Sonnet then held back three of six runs that had nothing wrong.
+- **Version 4 listed the checks and left the decision to the agent.** We tested it on six new projects:
 
-To install it, run this in your project:
+| Right decision | Without the skill | With version 4 |
+|---|---|---|
+| Haiku | 11 of 18 | 14 of 18 |
+| Sonnet | 16 of 18 | 15 of 18 |
+| Opus | 12 of 12 | 12 of 12 |
 
-```bash
-npx skills add YouLearn-AI/hanji
-```
+These differences are too small to call. The skill also made every model write more. So we don't publish it.
 
-If you want only the basics, paste [these ten rules](../skills/fine-tuning-playbook/assets/agents-block.md) into your AGENTS.md or CLAUDE.md.
+The two larger models found most of the faults without help, because each fault could be found in the project's own files. Our real losses were harder to see: they sat inside a library, or built up over weeks and many sessions. This test can't show if written rules help there.
+
+**What we'd do now:** test instructions for agents as you would test a model, on tasks that their author has not seen. Give the agent facts and checks. Be careful with rules about when to act, because each of ours fixed one case and broke another.
+
+We do share the [check scripts](../tools/fine-tuning-checks/README.md). They look for test data in the training set, faults in a real batch, a broken scorer, bad training rows, layers that never trained, and differences that are only noise.
 
 ## Limits
 
